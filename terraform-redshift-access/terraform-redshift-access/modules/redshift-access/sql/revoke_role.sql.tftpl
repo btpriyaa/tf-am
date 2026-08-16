@@ -1,0 +1,3 @@
+-- Safe offboarding default: this REVOKES role membership only. It never
+-- drops the underlying user. See variables.tf: deprovision_mode / allow_user_drop.
+REVOKE ROLE ${role_name} FROM ${username};

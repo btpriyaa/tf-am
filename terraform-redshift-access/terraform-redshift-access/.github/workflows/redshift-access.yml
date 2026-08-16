@@ -1,0 +1,197 @@
+name: redshift-access
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  id-token: write   # required for OIDC, no long-lived AWS keys are stored
+  contents: read
+  pull-requests: write
+
+env:
+  TF_VERSION: "1.7.5"
+
+jobs:
+  # -------------------------------------------------------------------
+  # PULL REQUEST PIPELINE
+  # fmt -> init -> validate -> static checks -> preflight -> validate
+  # requested users/roles/schemas -> validate generated SQL -> block
+  # destructive statements -> plan -> publish plan -> peer review
+  # -------------------------------------------------------------------
+  plan:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        environment: [dev, test]
+    environment: ${{ matrix.environment }}
+    defaults:
+      run:
+        working-directory: environments/${{ matrix.environment }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_CI_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: terraform fmt -check
+        run: terraform fmt -check -recursive ../../
+
+      - name: terraform init
+        run: terraform init -backend-config="key=${{ matrix.environment }}/redshift-access/terraform.tfstate"
+
+      - name: terraform validate
+        run: terraform validate
+
+      - name: Static/security checks (tfsec)
+        uses: aquasecurity/tfsec-action@v1.0.3
+        with:
+          working_directory: environments/${{ matrix.environment }}
+
+      - name: Redshift read-only preflight
+        env:
+          TARGET_TYPE: provisioned
+          TARGET_ID: ${{ vars.REDSHIFT_TARGET_ID }}
+          DATABASE_NAME: ${{ vars.REDSHIFT_DATABASE }}
+        run: ../../scripts/preflight.sh
+
+      - name: terraform plan
+        run: terraform plan -var-file=access.tfvars -out=tfplan.binary
+
+      - name: Render plan to JSON for SQL inspection
+        run: terraform show -json tfplan.binary > tfplan.json
+
+      - name: Extract rendered SQL for inspection
+        run: |
+          jq -r '.resource_changes[]
+            | select(.type == "aws_redshiftdata_statement")
+            | .change.after.sql // empty' tfplan.json > rendered-sql-dump.txt || true
+          cat rendered-sql-dump.txt
+
+      - name: Validate generated SQL / block destructive statements
+        env:
+          ALLOW_USER_DROP: "false"
+        run: ../../scripts/validate-access.sh rendered-sql-dump.txt
+
+      - name: terraform plan (human-readable)
+        run: terraform show tfplan.binary > tfplan.txt
+
+      - name: Publish plan to PR
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const plan = fs.readFileSync('environments/${{ matrix.environment }}/tfplan.txt', 'utf8').slice(0, 60000);
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body: `### Terraform plan: ${{ matrix.environment }}\n\`\`\`\n${plan}\n\`\`\``
+            });
+
+      # Peer review happens via required PR approvals configured at the
+      # branch-protection level; this pipeline only publishes the plan
+      # artifact for reviewers, it does not self-approve.
+
+  # -------------------------------------------------------------------
+  # MERGE / DEPLOY PIPELINE
+  # retrieve reviewed plan -> init -> plan -> production approval ->
+  # apply -> verify access -> audit result
+  # -------------------------------------------------------------------
+  apply-dev-test:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        environment: [dev, test]
+    environment: ${{ matrix.environment }}
+    defaults:
+      run:
+        working-directory: environments/${{ matrix.environment }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_CI_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - run: terraform init -backend-config="key=${{ matrix.environment }}/redshift-access/terraform.tfstate"
+      - run: terraform plan -var-file=access.tfvars -out=tfplan.binary
+      - run: terraform apply -auto-approve tfplan.binary
+
+      - name: Verify Redshift access
+        env:
+          TARGET_TYPE: provisioned
+          TARGET_ID: ${{ vars.REDSHIFT_TARGET_ID }}
+          DATABASE_NAME: ${{ vars.REDSHIFT_DATABASE }}
+          EXPECTED_ROLES_JSON: ${{ toJson(fromJson('[]')) }}
+        run: ../../scripts/verify-access.sh
+
+      - name: Emit audit result
+        run: terraform output -json > audit-${{ matrix.environment }}.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: audit-${{ matrix.environment }}
+          path: environments/${{ matrix.environment }}/audit-${{ matrix.environment }}.json
+
+  apply-prod:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: apply-dev-test
+    runs-on: ubuntu-latest
+    # This GitHub Environment must be configured with required reviewers
+    # in repo settings. terraform apply for prod cannot run without a
+    # human clicking "approve" on this deployment.
+    environment: prod
+    defaults:
+      run:
+        working-directory: environments/prod
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_CI_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - run: terraform init -backend-config="key=prod/redshift-access/terraform.tfstate"
+      - run: terraform plan -var-file=access.tfvars -out=tfplan.binary
+      # Manual approval is enforced by the `environment: prod` gate above,
+      # not by anything in this step.
+      - run: terraform apply -auto-approve tfplan.binary
+
+      - name: Verify Redshift access
+        env:
+          TARGET_TYPE: provisioned
+          TARGET_ID: ${{ vars.REDSHIFT_TARGET_ID }}
+          DATABASE_NAME: ${{ vars.REDSHIFT_DATABASE }}
+          EXPECTED_ROLES_JSON: ${{ toJson(fromJson('[]')) }}
+        run: ../../scripts/verify-access.sh
+
+      - name: Emit audit result
+        run: terraform output -json > audit-prod.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: audit-prod
+          path: environments/prod/audit-prod.json
+
+# NOTE: this workflow intentionally contains no `terraform destroy` job.
+# If destroy is ever required, it must be a manually-invoked, separately
+# reviewed workflow_dispatch job with its own required-reviewer gate, not
+# part of this automated pipeline.

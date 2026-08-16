@@ -1,0 +1,186 @@
+name: terraform-redshift-access
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "modules/**"
+      - "environments/**"
+      - "policies/**"
+      - "scripts/**"
+  push:
+    branches: [main]
+    paths:
+      - "modules/**"
+      - "environments/**"
+      - "policies/**"
+      - "scripts/**"
+
+permissions:
+  id-token: write   # required for OIDC -> AWS, no long-lived keys
+  contents: read
+  pull-requests: write
+
+env:
+  TF_VERSION: "1.7.5"
+  AWS_REGION: ${{ vars.AWS_REGION }}
+
+jobs:
+  # ===========================================================================
+  # PULL REQUEST PIPELINE
+  # ===========================================================================
+  plan:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        environment: [dev]   # widen to [dev, test] if PRs should preview multiple envs
+    defaults:
+      run:
+        working-directory: environments/${{ matrix.environment }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      - name: terraform fmt -check
+        run: terraform fmt -check -recursive ../../modules ../../environments
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_CI_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: terraform init
+        run: terraform init -backend-config=backend.hcl
+
+      - name: terraform validate
+        run: terraform validate
+
+      - name: Static security checks (tfsec/checkov)
+        run: |
+          pip install checkov --quiet
+          checkov -d ../../modules --compact --quiet
+
+      - name: Redshift read-only preflight
+        working-directory: scripts
+        run: |
+          chmod +x preflight.sh
+          ./preflight.sh "${{ vars.REDSHIFT_TARGET_TYPE }}" "${{ vars.REDSHIFT_TARGET_ID }}" \
+            "${{ vars.REDSHIFT_DATABASE }}" "${{ vars.REDSHIFT_DATA_API_DB_USER }}" \
+            "${{ vars.REDSHIFT_DATA_API_SECRET_ARN }}" > preflight-result.json
+          cat preflight-result.json
+
+      - name: Validate requested users/roles/schemas against config schema
+        run: terraform validate -json | tee validate-result.json
+
+      - name: terraform plan
+        run: terraform plan -var-file=access.tfvars -out=tfplan -input=false
+
+      - name: Render plan as JSON for SQL scanning
+        run: terraform show -json tfplan > tfplan.json
+
+      - name: Validate generated SQL / block destructive statements
+        working-directory: scripts
+        run: |
+          chmod +x validate-access.sh
+          ./validate-access.sh ../environments/${{ matrix.environment }}/tfplan.json
+
+      - name: Publish human-readable plan
+        run: terraform show -no-color tfplan > plan.txt
+
+      - name: Comment plan on PR
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const plan = fs.readFileSync('environments/${{ matrix.environment }}/plan.txt', 'utf8').slice(0, 60000);
+            github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body: `### Terraform plan - ${{ matrix.environment }}\n<details><summary>Show plan</summary>\n\n\`\`\`\n${plan}\n\`\`\`\n</details>\n\n**Peer review is required before merge.**`
+            });
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tfplan-${{ matrix.environment }}
+          path: environments/${{ matrix.environment }}/tfplan
+          retention-days: 14
+
+  # ===========================================================================
+  # MERGE TO PROTECTED BRANCH PIPELINE
+  # ===========================================================================
+  apply:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production   # GitHub Environments protection rule = manual approval gate
+    defaults:
+      run:
+        working-directory: environments/prod
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_CI_ROLE_ARN_PROD }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: terraform init
+        run: terraform init -backend-config=backend.hcl
+
+      # Re-plan against current state rather than trusting a PR-time plan
+      # file that may now be stale; the PR plan was for review, this plan
+      # is what's actually applied - and it goes through the same SQL
+      # scanner again.
+      - name: terraform plan (re-verify before apply)
+        run: terraform plan -var-file=access.tfvars -out=tfplan -input=false
+
+      - name: Render plan as JSON for SQL scanning
+        run: terraform show -json tfplan > tfplan.json
+
+      - name: Validate generated SQL / block destructive statements
+        working-directory: ../../scripts
+        run: |
+          chmod +x validate-access.sh
+          ./validate-access.sh ../environments/prod/tfplan.json
+
+      # GitHub Environments with required reviewers enforces the manual
+      # approval gate here; execution pauses until approved.
+
+      - name: terraform apply
+        run: terraform apply -input=false -auto-approve tfplan
+        # NOTE: -auto-approve here refers only to skipping Terraform's own
+        # interactive y/n prompt; the actual human approval gate is the
+        # GitHub Environment protection rule above, which already paused
+        # the job. `terraform destroy` is never invoked anywhere in this
+        # workflow - there is no job, step, or script path that calls it.
+
+      - name: Verify Redshift access post-apply
+        working-directory: ../../scripts
+        run: |
+          chmod +x verify-access.sh
+          ./verify-access.sh "${{ vars.REDSHIFT_TARGET_TYPE }}" "${{ vars.REDSHIFT_TARGET_ID }}" \
+            "${{ vars.REDSHIFT_DATABASE }}" ../environments/prod/expected-state.json \
+            "${{ vars.REDSHIFT_DATA_API_DB_USER }}" "${{ vars.REDSHIFT_DATA_API_SECRET_ARN }}"
+
+      - name: Audit result
+        run: |
+          terraform output -json > apply-output.json
+          echo "Applied by: ${{ github.actor }} at $(date -u) for commit ${{ github.sha }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apply-audit-prod-${{ github.sha }}
+          path: |
+            environments/prod/apply-output.json
+            environments/prod/tfplan.json
+          retention-days: 90

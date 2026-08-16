@@ -1,0 +1,82 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "DescribeRedshiftTargetsReadOnly",
+      "Effect": "Allow",
+      "Action": [
+        "redshift:DescribeClusters",
+        "redshift-serverless:GetWorkgroup",
+        "redshift-serverless:ListWorkgroups"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": { "aws:RequestedRegion": "REPLACE_WITH_EXPECTED_REGION" }
+      }
+    },
+    {
+      "Sid": "RedshiftDataApiExecute",
+      "Effect": "Allow",
+      "Action": [
+        "redshift-data:ExecuteStatement",
+        "redshift-data:BatchExecuteStatement",
+        "redshift-data:DescribeStatement",
+        "redshift-data:GetStatementResult",
+        "redshift-data:ListStatements",
+        "redshift-data:CancelStatement"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": { "aws:RequestedRegion": "REPLACE_WITH_EXPECTED_REGION" }
+      }
+    },
+    {
+      "Sid": "GetTemporaryDbCredentialsNativeAuth",
+      "Effect": "Allow",
+      "Action": "redshift:GetClusterCredentials",
+      "Resource": [
+        "arn:aws:redshift:REPLACE_REGION:REPLACE_ACCOUNT_ID:dbuser:REPLACE_CLUSTER_IDENTIFIER/REPLACE_DATA_API_DB_USER",
+        "arn:aws:redshift:REPLACE_REGION:REPLACE_ACCOUNT_ID:dbname:REPLACE_CLUSTER_IDENTIFIER/REPLACE_DATABASE_NAME"
+      ]
+    },
+    {
+      "Sid": "GetTemporaryDbCredentialsIamAuthProvisioned",
+      "Effect": "Allow",
+      "Action": "redshift:GetClusterCredentialsWithIAM",
+      "Resource": "arn:aws:redshift:REPLACE_REGION:REPLACE_ACCOUNT_ID:dbname:REPLACE_CLUSTER_IDENTIFIER/REPLACE_DATABASE_NAME"
+    },
+    {
+      "Sid": "GetTemporaryDbCredentialsIamAuthServerless",
+      "Effect": "Allow",
+      "Action": "redshift-serverless:GetCredentials",
+      "Resource": "arn:aws:redshift-serverless:REPLACE_REGION:REPLACE_ACCOUNT_ID:workgroup/REPLACE_WORKGROUP_NAME"
+    },
+    {
+      "Sid": "SecretsManagerReadOnlyForDataApiAuth",
+      "Effect": "Allow",
+      "Action": "secretsmanager:GetSecretValue",
+      "Resource": "arn:aws:secretsmanager:REPLACE_REGION:REPLACE_ACCOUNT_ID:secret:REPLACE_SECRET_NAME_PREFIX-*"
+    },
+    {
+      "Sid": "KmsDecryptForSecretIfCustomerManagedKey",
+      "Effect": "Allow",
+      "Action": "kms:Decrypt",
+      "Resource": "arn:aws:kms:REPLACE_REGION:REPLACE_ACCOUNT_ID:key/REPLACE_KMS_KEY_ID",
+      "Condition": {
+        "StringEquals": { "kms:ViaService": "secretsmanager.REPLACE_REGION.amazonaws.com" }
+      }
+    },
+    {
+      "Sid": "AssumeDeploymentRoleIfUsingOidcHandoff",
+      "Effect": "Allow",
+      "Action": "sts:AssumeRole",
+      "Resource": "arn:aws:iam::REPLACE_ACCOUNT_ID:role/REPLACE_DEPLOYMENT_ROLE_NAME"
+    },
+    {
+      "Sid": "CallerIdentityForGuardrailCheck",
+      "Effect": "Allow",
+      "Action": "sts:GetCallerIdentity",
+      "Resource": "*"
+    }
+  ]
+}

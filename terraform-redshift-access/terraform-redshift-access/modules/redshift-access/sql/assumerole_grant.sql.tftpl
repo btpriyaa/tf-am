@@ -1,0 +1,6 @@
+-- assumerole_grant.sql.tftpl
+-- OPTIONAL, independent capability. Only rendered when
+-- var.enable_assumerole_grants = true. This is Redshift's ASSUMEROLE
+-- authorization for COPY/UNLOAD/Spectrum/external functions and is
+-- unrelated to IAM authentication used to connect to Redshift itself.
+GRANT ASSUMEROLE ON '${iam_role_arn}' TO ROLE ${role_name} FOR ALL;

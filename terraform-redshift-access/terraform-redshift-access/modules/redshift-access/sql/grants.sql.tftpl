@@ -1,0 +1,14 @@
+-- Rendered once per (role, schema, object-class). object_type is one of
+-- SCHEMA, TABLE, VIEW and privileges is drawn strictly from the
+-- allowlists enforced in variables.tf - never free-text.
+%{ if object_type == "SCHEMA" ~}
+%{ for p in privileges ~}
+GRANT ${p} ON SCHEMA ${schema_name} TO ROLE ${role_name};
+%{ endfor ~}
+%{ endif ~}
+%{ if object_type == "TABLE" ~}
+GRANT ${join(", ", privileges)} ON ALL TABLES IN SCHEMA ${schema_name} TO ROLE ${role_name};
+%{ endif ~}
+%{ if object_type == "VIEW" ~}
+GRANT ${join(", ", privileges)} ON ALL TABLES IN SCHEMA ${schema_name} TO ROLE ${role_name};
+%{ endif ~}

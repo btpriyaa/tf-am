@@ -1,0 +1,14 @@
+-- Mirror of grants.sql.tftpl for module-owned grant removal. Never
+-- targets PUBLIC; main.tf gates any PUBLIC-affecting statement behind
+-- var.allow_public_revoke before this template is rendered for it.
+%{ if object_type == "SCHEMA" ~}
+%{ for p in privileges ~}
+REVOKE ${p} ON SCHEMA ${schema_name} FROM ROLE ${role_name};
+%{ endfor ~}
+%{ endif ~}
+%{ if object_type == "TABLE" ~}
+REVOKE ${join(", ", privileges)} ON ALL TABLES IN SCHEMA ${schema_name} FROM ROLE ${role_name};
+%{ endif ~}
+%{ if object_type == "VIEW" ~}
+REVOKE ${join(", ", privileges)} ON ALL TABLES IN SCHEMA ${schema_name} FROM ROLE ${role_name};
+%{ endif ~}

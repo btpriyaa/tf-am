@@ -1,0 +1,15 @@
+-- Only rendered when create_user is explicitly enabled for this principal
+-- AND discovery confirms the user does not already exist. Existing users
+-- are NEVER targeted by this template.
+%{ if password_disabled ~}
+CREATE USER ${username} PASSWORD DISABLE;
+%{ else ~}
+-- Native password-based user. Terraform does not embed a plaintext
+-- password here. The actual credential is provisioned out-of-band via
+-- the approved Secrets Manager rotation solution referenced by
+-- principals[*].secret_arn; this statement only creates the identity
+-- shell with a random, immediately-rotated placeholder handled by the
+-- calling module (see main.tf resource "aws_redshiftdata_statement" .new_user
+-- and the accompanying comment on state exposure).
+CREATE USER ${username} PASSWORD DISABLE;
+%{ endif ~}

@@ -1,0 +1,8 @@
+-- drop_user.sql.tftpl
+-- DESTRUCTIVE. Only ever rendered when BOTH:
+--   1. var.allow_user_drop = true (global master switch)
+--   2. principals[x].deprovision_mode = "drop_user" (per-principal opt-in)
+-- CI's destructive-statement scanner (scripts/validate-access.sh) treats
+-- any appearance of this template's output as requiring the
+-- allow-listed-administrative-operation exception documented in the README.
+DROP USER ${username};

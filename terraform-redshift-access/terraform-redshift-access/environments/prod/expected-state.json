@@ -1,0 +1,6 @@
+{
+  "roles": ["analytics_readonly", "finance_readonly"],
+  "memberships": [
+    { "user": "reporting_service", "role": "analytics_readonly" }
+  ]
+}

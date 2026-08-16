@@ -1,0 +1,5 @@
+-- Idempotency note: Redshift's CREATE ROLE does not support IF NOT EXISTS
+-- as of this writing. This statement is only ever executed by main.tf
+-- after the discovery step (data.external.existing_roles) confirms the
+-- role does not already exist. Do not call this template directly.
+CREATE ROLE ${role_name};
